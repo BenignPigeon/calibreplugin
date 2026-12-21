@@ -26,6 +26,7 @@ class AbsClient(object):
     def __init__(self, server_url):
         self.server_url = (server_url or '').rstrip('/')
         self.token = None
+        self.refresh_token = None
 
     def _headers(self, json_content=False):
         headers = {'User-Agent': USER_AGENT}
@@ -35,34 +36,83 @@ class AbsClient(object):
             headers['Content-Type'] = 'application/json'
         return headers
 
-    def _get_json(self, url):
-        req = urllib.request.Request(url, headers=self._headers())
-        with urllib.request.urlopen(req) as response:
+    def _store_session(self, result):
+        user = (result or {}).get('user') or {}
+        # v2.26+ JWT. Legacy user.token was removed in v3.0.0.
+        token = user.get('accessToken') or user.get('token')
+        refresh = user.get('refreshToken')
+        if refresh:
+            self.refresh_token = refresh
+        if not token:
+            message = (result or {}).get('error') or 'No token received from server'
+            raise Exception(message)
+        self.token = token
+        return token
+
+    def _open(self, url, data=None, json_content=False, allow_refresh=True):
+        req = urllib.request.Request(
+            url, data=data, headers=self._headers(json_content=json_content)
+        )
+        try:
+            return urllib.request.urlopen(req)
+        except urllib.error.HTTPError as e:
+            error_body = e.read().decode('utf-8', errors='ignore')
+            if e.code == 401 and allow_refresh and self._refresh():
+                return self._open(
+                    url, data=data, json_content=json_content, allow_refresh=False
+                )
+            raise Exception(f'Request failed: {e.code} - {error_body}')
+
+    def _read_json(self, url, data=None, json_content=False, allow_refresh=True):
+        with self._open(url, data, json_content, allow_refresh) as response:
             return json.loads(response.read().decode())
 
+    def _get_json(self, url):
+        return self._read_json(url)
+
+    def _refresh(self):
+        if not self.refresh_token:
+            return False
+        headers = self._headers(json_content=True)
+        headers['x-refresh-token'] = self.refresh_token
+        headers['x-return-tokens'] = 'true'
+        req = urllib.request.Request(
+            f'{self.server_url}/auth/refresh',
+            data=b'{}',
+            headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(req) as response:
+                result = json.loads(response.read().decode())
+        except urllib.error.HTTPError:
+            return False
+        except Exception:
+            return False
+        try:
+            self._store_session(result)
+        except Exception:
+            return False
+        return True
+
     def login(self, username, password):
-        login_url = f'{self.server_url}/login'
         login_data = json.dumps({
             'username': username,
             'password': password
         }).encode('utf-8')
-
+        headers = self._headers(json_content=True)
+        headers['x-return-tokens'] = 'true'
         req = urllib.request.Request(
-            login_url,
+            f'{self.server_url}/login',
             data=login_data,
-            headers=self._headers(json_content=True)
+            headers=headers,
         )
-
         try:
             with urllib.request.urlopen(req) as response:
                 result = json.loads(response.read().decode())
-                self.token = result.get('user', {}).get('token')
-                if not self.token:
-                    raise Exception('No token received from server')
-                return self.token
         except urllib.error.HTTPError as e:
             error_body = e.read().decode('utf-8', errors='ignore')
             raise Exception(f'Authentication failed: {e.code} - {error_body}')
+        return self._store_session(result)
 
     def get_libraries(self):
         data = self._get_json(f'{self.server_url}/api/libraries')
@@ -102,10 +152,9 @@ class AbsClient(object):
         else:
             url = f'{self.server_url}/api/items/{item_id}/download'
 
-        req = urllib.request.Request(url, headers=self._headers())
-        with urllib.request.urlopen(req) as dl_resp, open(dest_path, 'wb') as out_file:
+        with self._open(url) as response, open(dest_path, 'wb') as out_file:
             while True:
-                chunk = dl_resp.read(16384)
+                chunk = response.read(16384)
                 if not chunk:
                     break
                 out_file.write(chunk)

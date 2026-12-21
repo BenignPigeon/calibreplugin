@@ -19,8 +19,8 @@ class AudiobookshelfDownloaderPlugin(InterfaceActionBase):
     description = 'Download ebooks from your Audiobookshelf server and add them to Calibre'
     supported_platforms = ['windows', 'osx', 'linux']
     author = 'benignpigeon'
-    version = (1, 0, 4)
-    minimum_calibre_version = (1, 0, 4)
+    version = (1, 0, 5)
+    minimum_calibre_version = (1, 0, 5)
 
     #: This field defines the GUI plugin class that contains all the code
     #: that actually does something. Its format is module_path:class_name
